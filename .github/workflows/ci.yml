@@ -54,6 +54,9 @@ jobs:
           C_EOF
           cc -std=c11 -Wall -Wextra -Werror -pedantic -Isource /tmp/link_c_abi.c -Lsource -lpackJPG -Wl,-rpath,"$PWD/source" -o /tmp/link_c_abi
           /tmp/link_c_abi
+          ${{ matrix.cxx }} -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -DPJG_MEMORY_ONLY -Isource -c source/bitops.cpp -o /tmp/bitops_memonly.o
+          ${{ matrix.cxx }} -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -DPJG_MEMORY_ONLY -Isource -c contrib/wasm/wasm_api.cpp -o /tmp/wasm_api.o
+          rm -f /tmp/bitops_memonly.o /tmp/wasm_api.o
 
       - name: Test dev, install, and uninstall targets
         run: |
@@ -205,3 +208,24 @@ jobs:
           make -C source clean
           test ! -e source/icons.res
           test ! -e source/packJPG.exe
+
+  wasm:
+    name: WebAssembly (Emscripten)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: latest
+          actions-cache-folder: emsdk-cache
+
+      - name: Build and test contrib/wasm
+        run: |
+          make -C contrib/wasm clean
+          make -C contrib/wasm all test -j2
+          test -f contrib/wasm/packjpg.wasm
+          test -f contrib/wasm/packjpg.js
+          make -C contrib/wasm clean
+          test ! -e contrib/wasm/packjpg.wasm
+          test ! -e contrib/wasm/packjpg.js

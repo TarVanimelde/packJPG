@@ -269,6 +269,7 @@ private:
 	std::vector<std::uint8_t>::const_iterator cbyte_;
 };
 
+#if !defined(PJG_MEMORY_ONLY)
 class FileReader final : public Reader {
 public:
 	FileReader(const std::string& file_path);
@@ -319,6 +320,7 @@ public:
 private:
 	std::unique_ptr<MemoryReader> reader_;
 };
+#endif
 
 class Writer {
 public:
@@ -388,6 +390,7 @@ private:
 	bool err_ = false;
 };
 
+#if !defined(PJG_MEMORY_ONLY)
 class FileWriter final : public Writer {
 public:
 	explicit FileWriter(const std::string& file_path, bool exclusive = false);
@@ -447,5 +450,6 @@ private:
 	bool flushed_ = true;
 	bool error_ = false;
 };
+#endif
 
 #endif
