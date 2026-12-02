@@ -1,0 +1,35 @@
+{
+  "name": "packjpg-wasm",
+  "version": "2.5.14",
+  "description": "Lossless JPEG-to-PJG compression and decompression compiled to WebAssembly",
+  "license": "LGPL-3.0-only",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.mjs"
+    }
+  },
+  "files": [
+    "index.mjs",
+    "index.d.ts",
+    "index.html",
+    "demo.css",
+    "demo.mjs",
+    "worker.mjs",
+    "packjpg.js",
+    "packjpg.wasm",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "make all",
+    "test": "node test_wasm.mjs",
+    "serve": "python3 -c \"import http.server, mimetypes; mimetypes.add_type('text/javascript', '.mjs'); mimetypes.add_type('application/wasm', '.wasm'); http.server.test(HandlerClass=http.server.SimpleHTTPRequestHandler, port=8000)\"",
+    "clean": "make clean"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

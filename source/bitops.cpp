@@ -4,20 +4,24 @@ reading and writing of arrays
 */
 
 #include "bitops.h"
+#if !defined(PJG_MEMORY_ONLY)
 #include "path_utils.h"
+#endif
 
 #include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#if !defined(PJG_MEMORY_ONLY)
 #include <filesystem>
 #include <fstream>
+#endif
 #include <limits>
 #include <stdexcept>
 #include <utility>
 
-#if defined(_WIN32) || defined(WIN32)
+#if !defined(PJG_MEMORY_ONLY) && (defined(_WIN32) || defined(WIN32))
 #include <fcntl.h>
 #include <io.h>
 #endif
@@ -325,6 +329,7 @@ bool MemoryWriter::error() {
 	return err_;
 }
 
+#if !defined(PJG_MEMORY_ONLY)
 FileWriter::FileWriter(const std::string& file_path, bool exclusive)
 	: file_buffer_(32768), file_path_(file_path) {
 	fptr_ = exclusive ? open_exclusive_file_utf8(file_path) : fopen_utf8(file_path, "wb");
@@ -760,3 +765,4 @@ bool StreamReader::error() {
 bool StreamReader::end_of_reader() {
 	return reader_->end_of_reader();
 }
+#endif

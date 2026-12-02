@@ -35,6 +35,9 @@
 /source/test_runner
 /source/fuzz_roundtrip
 /source/.stamp_*
+*.wasm
+/contrib/wasm/packjpg.js
+/contrib/wasm/build/
 
 
 # Folders to ignore
