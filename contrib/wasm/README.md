@@ -7,7 +7,7 @@ Portable, in-memory WebAssembly build of `packJPG` producing **100% bit-identica
 Requires the [Emscripten SDK (`em++`)](https://emscripten.org/docs/getting_started/downloads.html) and Node.js `>= 18`:
 
 ```bash
-make -C contrib/wasm all test
+make -C contrib/wasm all test -j4
 ```
 
 Compiled outputs (`packjpg.wasm` and `packjpg.js`) use:
@@ -15,6 +15,19 @@ Compiled outputs (`packjpg.wasm` and `packjpg.js`) use:
 - `-msimd128` (128-bit Wasm SIMD auto-vectorization)
 - `-fwasm-exceptions` (native WebAssembly Exception Handling)
 - `-sALLOW_MEMORY_GROWTH=1` (`16 MiB` initial, up to `1 GiB` for high-megapixel JPEGs)
+
+## Interactive Drag-and-Drop Browser Demo (`index.html`)
+
+After building `packjpg.wasm` + `packjpg.js` (`make -C contrib/wasm all`), serve `contrib/wasm/` over HTTP:
+
+```bash
+python3 -m http.server 8000 -d contrib/wasm
+```
+
+Then open `http://localhost:8000` in your browser to:
+- Drag-and-drop, browse, or paste `.jpg` / `.pjg` files (single or batch) for local Web Worker conversion (`worker.mjs`)
+- Click **Try Sample Photo** to generate a sample JPEG in-browser and verify `.jpg` ⇄ `.pjg` round-trip compression with one click
+- Toggle **Verify bit-exact round-trip**, **Discard metadata (`-d`)**, and **Tolerate warnings (`errTol=2`)**
 
 ## JavaScript / TypeScript Usage
 
@@ -33,8 +46,6 @@ const restoredJpg = pjg.decompress(pjgBytes);
 // Or auto-detect direction from magic bytes (0xFF 0xD8 vs 'JS')
 const converted = pjg.convert(inputBytes);
 ```
-
-> **Tip (Browsers):** Run `initPackJPG()` inside a standard Web `Worker` so multi-megapixel compression/decompression never blocks the UI thread. Because the module is single-threaded (`-fno-pthread`), no `SharedArrayBuffer` or `COOP`/`COEP` headers are required, and multiple files can be processed in parallel across a pool of Workers.
 
 ## Low-Level `extern "C"` ABI (`wasm_api.cpp`)
 

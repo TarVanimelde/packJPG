@@ -77,13 +77,13 @@ async function main() {
 	const pjg = await initPackJPG();
 	const ver = pjg.version();
 	assert.match(ver, /^packJPG v2\.5[a-z]$/);
-	console.log(`[1/5] Initialized ${ver} (Wasm module loaded)`);
+	console.log(`[1/6] Initialized ${ver} (Wasm module loaded)`);
 
 	const corpusPath = path.join(repoRoot, 'tests', 'golden_corpus.json');
 	const corpus = JSON.parse(fs.readFileSync(corpusPath, 'utf8'));
 
 	// 1. Golden SHA-256 & byte-for-byte round-trip across all 10 corpus JPEGs
-	console.log('[2/5] Verifying golden bitstream SHA-256 & round-trip parity...');
+	console.log('[2/6] Verifying golden bitstream SHA-256 & round-trip parity...');
 	for (const [name, entry] of Object.entries(corpus.cases).sort(([a], [b]) => a.localeCompare(b))) {
 		const jpgBytes = new Uint8Array(zlib.inflateSync(Buffer.from(entry.jpg_zb64, 'base64')));
 		assert.equal(pjg.probeFormat(jpgBytes), 'jpg');
@@ -109,7 +109,7 @@ async function main() {
 	}
 
 	// 2. Metadata discard (-d / discardMeta: true) golden check
-	console.log('[3/5] Verifying discardMeta (-d) golden SHA-256 & header rebuild...');
+	console.log('[3/6] Verifying discardMeta (-d) golden SHA-256 & header rebuild...');
 	{
 		const metaJpg = new Uint8Array(
 			zlib.inflateSync(Buffer.from(corpus.cases.metadata_and_trailing_garbage.jpg_zb64, 'base64'))
@@ -127,7 +127,7 @@ async function main() {
 	}
 
 	// 3. Error handling, errTol validation, and Wasm-EH exception recovery
-	console.log('[4/5] Verifying malformed stream rejection & Wasm exception recovery...');
+	console.log('[4/6] Verifying malformed stream rejection & Wasm exception recovery...');
 	{
 		assert.equal(pjg.probeFormat(new Uint8Array([0x00])), 'unknown');
 		assert.throws(() => pjg.convert('not bytes'), TypeError);
@@ -170,7 +170,7 @@ async function main() {
 	}
 
 	// 4. Linear memory growth (>16 MiB initial heap) + 200-iteration zero-leak soak
-	console.log('[5/5] Verifying ALLOW_MEMORY_GROWTH (>16 MiB) & 200-run heap stability...');
+	console.log('[5/6] Verifying ALLOW_MEMORY_GROWTH (>16 MiB) & 200-run heap stability...');
 	{
 		const heapBeforeGrowth = pjg._module.HEAPU8.byteLength;
 		// 4096 x 2560 grayscale = 163,840 blocks -> 64 * 163,840 * 2B = ~20.97 MB colldata (> 16 MB initial!)
@@ -201,6 +201,30 @@ async function main() {
 		console.log(
 			`  [PASS] Heap grew cleanly (${(heapBeforeGrowth / 1048576).toFixed(1)} MiB -> ${(heapAfterGrowth / 1048576).toFixed(1)} MiB) and stayed constant across 200 runs`
 		);
+	}
+
+	// 5. Browser demo page & Worker ES module syntax + DOM ID wiring check
+	console.log('[6/6] Verifying interactive browser demo files & Worker syntax...');
+	{
+		const { execFileSync } = await import('node:child_process');
+		for (const rel of ['index.html', 'demo.css', 'demo.mjs', 'worker.mjs']) {
+			const full = path.join(__dirname, rel);
+			assert.ok(fs.existsSync(full) && fs.statSync(full).size > 0, `Missing demo asset: ${rel}`);
+		}
+		for (const jsFile of ['demo.mjs', 'worker.mjs']) {
+			execFileSync(process.execPath, ['--check', path.join(__dirname, jsFile)]);
+		}
+		const htmlText = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+		const demoText = fs.readFileSync(path.join(__dirname, 'demo.mjs'), 'utf8');
+		const idMatches = [...demoText.matchAll(/getElementById\('([^']+)'\)/g)].map((m) => m[1]);
+		assert.ok(idMatches.length >= 10, 'Expected DOM ID bindings in demo.mjs');
+		for (const domId of idMatches) {
+			assert.ok(
+				htmlText.includes(`id="${domId}"`),
+				`DOM id="${domId}" referenced in demo.mjs not found in index.html`
+			);
+		}
+		console.log(`  [PASS] index.html, demo.css, demo.mjs, and worker.mjs verified (${idMatches.length} DOM bindings)`);
 	}
 
 	const wasmSize = fs.statSync(path.join(__dirname, 'packjpg.wasm')).size;
