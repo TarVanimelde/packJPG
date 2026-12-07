@@ -1492,8 +1492,6 @@ bool recode_jpeg( CodecContext& ctx )
 	const auto hufs = static_cast<unsigned int>( ctx.huffdata.size() );
 	if ( !ctx.scnp.empty() )
 		ctx.scnp[ ctx.scnc ] = hufs;
-	if ( !ctx.rstp.empty() )
-		ctx.rstp[ ctx.rstc ] = hufs;
 
 	return true;
 }
