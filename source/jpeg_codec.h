@@ -25,7 +25,7 @@ inline bool jpg_valid_sos_length( unsigned int len, unsigned int ns ) noexcept
 
 inline bool jpg_parse_dht_counts( const unsigned char* clen, int& sym_count ) noexcept
 {
-	if ( clen[ 0 ] > 2u ) {
+	if ( clen[ 0 ] > 1u ) {
 		return false;
 	}
 	int total = 0;
@@ -34,7 +34,7 @@ inline bool jpg_parse_dht_counts( const unsigned char* clen, int& sym_count ) no
 		const int cnt = static_cast<int>( clen[ i ] );
 		total += cnt;
 		kraft = ( kraft << 1 ) + cnt;
-		if ( kraft > ( 1 << ( i + 1 ) ) ) {
+		if ( kraft >= ( 1 << ( i + 1 ) ) ) {
 			return false;
 		}
 	}

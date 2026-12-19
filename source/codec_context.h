@@ -175,6 +175,7 @@ struct HuffCodes {
 	unsigned short cval[ 256 ]{};
 	unsigned short clen[ 256 ]{};
 	unsigned short max_eobrun = 0;
+	unsigned short eob_mask   = 0;
 };
 
 struct HuffTree {
@@ -190,6 +191,8 @@ struct HuffTree {
 struct CodecContext {
 	// Quantization and Huffman tables
 	std::array<std::array<unsigned short, 64>, 4> qtables{};
+	std::array<std::array<unsigned short, 64>, 4> cmp_qtables{};
+	bool          has_cmp_qtables = false;
 	HuffCodes     hcodes[ 2 ][ 4 ]{};
 	HuffTree      htrees[ 2 ][ 4 ]{};
 	unsigned char htset[ 2 ][ 4 ]{};
@@ -200,6 +203,7 @@ struct CodecContext {
 	std::vector<unsigned char> huffdata;
 
 	std::vector<unsigned int>  rstp;
+	std::vector<unsigned int>  scan_rst_end;
 	std::vector<unsigned int>  scnp;
 	std::vector<unsigned char> rst_err;
 	bool has_rst_err = false;
@@ -277,7 +281,7 @@ struct CodecContext {
 	int         errorlevel   = 0; // 0->ok, 1->warning, 2->fatal
 
 	unsigned short quant( int cm, int bp ) const noexcept {
-		return cmpnfo[ cm ].qtable[ bp ];
+		return has_cmp_qtables ? cmp_qtables[ cm ][ bp ] : cmpnfo[ cm ].qtable[ bp ];
 	}
 
 	int max_v( int cm, int bp ) const noexcept {
@@ -334,6 +338,7 @@ struct CodecContext {
 		rst_err.clear();
 		has_rst_err = false;
 		rstp.clear();
+		scan_rst_end.clear();
 		scnp.clear();
 
 		for ( int cmp = 0; cmp < 4; cmp++ ) {
@@ -362,6 +367,7 @@ struct CodecContext {
 		rstc = 0;
 		scnc = 0;
 
+		has_cmp_qtables = false;
 		for ( int i = 0; i < 4; i++ ) {
 			htset[ 0 ][ i ]  = 0;
 			htset[ 1 ][ i ]  = 0;
@@ -370,6 +376,7 @@ struct CodecContext {
 			htrees[ 0 ][ i ] = HuffTree{};
 			htrees[ 1 ][ i ] = HuffTree{};
 			qtables[ i ].fill( 0 );
+			cmp_qtables[ i ].fill( 0 );
 		}
 
 		cs_cmpc  = 0;

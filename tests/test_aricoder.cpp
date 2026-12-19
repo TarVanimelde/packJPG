@@ -428,5 +428,19 @@ TEST_CASE("aricoder: audit hardening guards model_s, encoder/decoder intervals, 
 		bw.pad();
 		REQUIRE_EQ(bw.num_bytes_written(), std::size_t(2));
 	}
+
+	// PA-2: convert_symbol_to_int rejects uninitialized totals, mismatched scale, and count >= scale
+	{
+		model_s m(4, 2, 1, 255);
+		symbol bad{0, 0, 1};
+		REQUIRE_THROWS(m.convert_symbol_to_int(0, &bad));
+		symbol s{};
+		m.get_symbol_scale(&s);
+		const uint32_t real_scale = s.scale;
+		REQUIRE_THROWS(m.convert_symbol_to_int(real_scale, &s));
+		symbol wrong_scale{0, 0, real_scale + 1};
+		REQUIRE_THROWS(m.convert_symbol_to_int(0, &wrong_scale));
+		REQUIRE_THROWS(m.convert_symbol_to_int(0, nullptr));
+	}
 }
 

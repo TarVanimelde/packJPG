@@ -330,6 +330,7 @@ public:
 			throw std::runtime_error( "corrupted arithmetic stream" );
 		}
 
+		std::array<std::int32_t, 8> next = contexts_;
 		for ( int i = max_order; i > 1; i-- ) {
 			const std::int32_t parent_links = nodes_[ static_cast<std::size_t>( contexts_[ static_cast<std::size_t>( i - 1 ) ] ) ].links_offset;
 			std::int32_t child = links_pool_[ static_cast<std::size_t>( parent_links + c ) ];
@@ -337,8 +338,9 @@ public:
 				child = alloc_node( i < max_order );
 				links_pool_[ static_cast<std::size_t>( parent_links + c ) ] = child;
 			}
-			contexts_[ static_cast<std::size_t>( i ) ] = child;
+			next[ static_cast<std::size_t>( i ) ] = child;
 		}
+		contexts_ = next;
 	}
 
 	void flush_model();
@@ -410,6 +412,9 @@ public:
 
 	inline int convert_symbol_to_int( uint32_t count, symbol* s )
 	{
+		if ( s == nullptr || totals[ 0 ] == 0u || s->scale != totals[ 0 ] || count >= totals[ 0 ] ) {
+			throw std::runtime_error( "corrupted arithmetic stream" );
+		}
 		int c = 1;
 		if ( totals_end_ <= 16 ) {
 			// For small alphabets (DC/AC bit lengths), symbol 0 (c=2) or escape (c=1)
@@ -578,6 +583,7 @@ public:
 			throw std::runtime_error( "corrupted arithmetic stream" );
 		}
 
+		std::array<std::int32_t, 8> next = contexts_;
 		for ( int i = max_order; i > 1; i-- ) {
 			const int req_width = ( i == max_order ) ? leaf_link_width_ : max_context;
 			if ( c >= req_width ) {
@@ -592,8 +598,9 @@ public:
 				child = alloc_node_sized( child_width );
 				links_pool_[ static_cast<std::size_t>( parent_links + c ) ] = child;
 			}
-			contexts_[ static_cast<std::size_t>( i ) ] = child;
+			next[ static_cast<std::size_t>( i ) ] = child;
 		}
+		contexts_ = next;
 	}
 
 	inline void select_context_3( int c1, int c2, int c3 )

@@ -103,6 +103,17 @@ int jpg_encode_eobrun( BitWriter* huffw, const HuffCodes* actbl, int* eobrun, bo
 	return 0;
 }
 
+inline int eob_greedy_chunk( unsigned short eob_mask, int run ) noexcept
+{
+	for ( int s = 14; s >= 0; --s ) {
+		if ( ( ( eob_mask & ( 1u << s ) ) != 0u ) && ( ( 1 << s ) <= run ) ) {
+			const int max_for_s = ( 2 << s ) - 1;
+			return std::min( run, max_for_s );
+		}
+	}
+	return 0;
+}
+
 int jpg_encode_crbits( BitWriter* huffw, std::vector<std::uint8_t>& storw )
 {
 	for ( const std::uint8_t bit : storw ) {
@@ -526,6 +537,7 @@ bool read_jpeg( CodecContext& ctx )
 	ctx.scnp.clear();
 	ctx.scnp.push_back( 0 );
 	ctx.rstp.clear();
+	ctx.scan_rst_end.clear();
 	bool rst_order_err = false;
 
 	constexpr std::size_t kMaxCodedBytes = 512u << 20;
@@ -630,6 +642,7 @@ bool read_jpeg( CodecContext& ctx )
 						ctx.rstc = static_cast<int>( std::min<std::size_t>(
 							ctx.rstp.size(),
 							static_cast<std::size_t>( std::numeric_limits<int>::max() ) ) );
+						ctx.scan_rst_end.push_back( static_cast<unsigned int>( ctx.rstc ) );
 						ctx.scnp.push_back( static_cast<unsigned int>( huffw.num_bytes_written() ) );
 
 						if ( crst > 0 ) {
@@ -811,7 +824,14 @@ bool merge_jpeg( CodecContext& ctx )
 			return false;
 		}
 
-		while ( ( rpos < ctx.rstp.size() ) && ( static_cast<int>( rpos ) < ctx.rstc ) && ( ctx.rstp[ rpos ] == 0xFFFFFFFFu ) ) {
+		const std::size_t rst_cap = std::min<std::size_t>(
+			ctx.rstp.size(),
+			static_cast<std::size_t>( std::max( 0, ctx.rstc ) ) );
+		const std::size_t rst_limit = ( ( scan - 1 ) < ctx.scan_rst_end.size() )
+			? std::min<std::size_t>( rst_cap, ctx.scan_rst_end[ scan - 1 ] )
+			: rst_cap;
+
+		while ( ( rpos < rst_limit ) && ( ctx.rstp[ rpos ] == 0xFFFFFFFFu ) ) {
 			const auto rst = static_cast<unsigned char>( 0xD0 + ( cpos & 7u ) );
 			if ( !emit_byte( mrk ) || !emit_byte( rst ) ) return false;
 			rpos++;
@@ -822,7 +842,7 @@ bool merge_jpeg( CodecContext& ctx )
 			const unsigned char b = ctx.huffdata[ ipos ];
 			if ( !emit_byte( b ) ) return false;
 			if ( ( b == 0xFF ) && !emit_byte( stv ) ) return false;
-			while ( ( rpos < ctx.rstp.size() ) && ( static_cast<int>( rpos ) < ctx.rstc ) && ( ipos == ctx.rstp[ rpos ] ) ) {
+			while ( ( rpos < rst_limit ) && ( ipos == ctx.rstp[ rpos ] ) ) {
 				const auto rst = static_cast<unsigned char>( 0xD0 + ( cpos & 7u ) );
 				if ( !emit_byte( mrk ) || !emit_byte( rst ) ) return false;
 				rpos++;
@@ -1124,8 +1144,10 @@ bool decode_jpeg( CodecContext& ctx )
 								}
 
 								if ( eobrun > 0 ) {
+									const auto& ac_hc = ctx.hcodes[ 1 ][ ctx.cmpnfo[ cmp ].huffac ];
 									if ( ( eob == ctx.cs_from ) && ( peobrun > 0 ) &&
-										 ( peobrun < ctx.hcodes[ 1 ][ ctx.cmpnfo[ cmp ].huffac ].max_eobrun ) ) {
+										 ( peobrun < ac_hc.max_eobrun ) &&
+										 ( eob_greedy_chunk( ac_hc.eob_mask, peobrun + eobrun ) != peobrun ) ) {
 										ctx.errormessage = "reconstruction of inefficient coding not supported";
 										ctx.errorlevel = 1;
 									}
@@ -1173,8 +1195,10 @@ bool decode_jpeg( CodecContext& ctx )
 								}
 
 								if ( eobrun > 0 ) {
+									const auto& ac_hc = ctx.hcodes[ 1 ][ ctx.cmpnfo[ cmp ].huffac ];
 									if ( ( eob == ctx.cs_from ) && ( peobrun > 0 ) &&
-										 ( peobrun < ctx.hcodes[ 1 ][ ctx.cmpnfo[ cmp ].huffac ].max_eobrun ) ) {
+										 ( peobrun < ac_hc.max_eobrun ) &&
+										 ( eob_greedy_chunk( ac_hc.eob_mask, peobrun + eobrun ) != peobrun ) ) {
 										ctx.errormessage = "reconstruction of inefficient coding not supported";
 										ctx.errorlevel = 1;
 									}
@@ -1313,6 +1337,7 @@ bool recode_jpeg( CodecContext& ctx )
 	std::memset( ctx.htset, 0, sizeof( ctx.htset ) );
 	ctx.scnp.clear();
 	ctx.rstp.clear();
+	ctx.scan_rst_end.clear();
 
 
 	while ( true ) {
@@ -1543,8 +1568,9 @@ bool recode_jpeg( CodecContext& ctx )
 						ctx.errorlevel = 2;
 						return false;
 					}
-					if ( ctx.rstc == std::numeric_limits<int>::max() ) {
-						ctx.errormessage = "too many restart markers";
+					constexpr std::size_t kMaxRstEntries = kMaxCodedBytes / sizeof( unsigned int );
+					if ( static_cast<std::size_t>( ctx.rstc ) >= kMaxRstEntries ) {
+						ctx.errormessage = "coded image data exceeds maximum supported size";
 						ctx.errorlevel = 2;
 						return false;
 					}
@@ -1580,23 +1606,52 @@ bool jpg_setup_imginfo( CodecContext& ctx, bool from_pjg, bool alloc_buffers )
 	unsigned int  sos_dc_jids = 0;
 	unsigned char sos_dc_list[ 32 ]{};
 	unsigned int  sos_dc_cnt  = 0;
+	bool          saw_sos     = false;
+	bool          dqt_after_sos = false;
+	std::array<std::array<unsigned short, 64>, 4> cmp_qtables{};
 
 	while ( hpos < ctx.hdrdata.size() ) {
 		if ( !ctx.read_header_segment( hpos, type, len ) ) return false;
 		if ( ( type != 0xDA ) && ( type != 0xC4 ) && ( type != 0xDD ) ) {
+			if ( ( type == 0xDB ) && saw_sos ) {
+				dqt_after_sos = true;
+			}
 			if ( !jpg_parse_jfif( ctx, type, len, &ctx.hdrdata[ hpos ], from_pjg ) )
 				return false;
 		}
 		else if ( ( type == 0xDA ) && ( len >= 10u ) ) {
+			saw_sos = true;
 			const unsigned int ns = ctx.hdrdata[ hpos + 4 ];
 			if ( jpg_valid_sos_length( len, ns ) ) {
 				const unsigned char ss = ctx.hdrdata[ hpos + 5u + 2u * ns ];
+				const unsigned char se = ctx.hdrdata[ hpos + 6u + 2u * ns ];
 				const unsigned char ah = static_cast<unsigned char>(
 					( ctx.hdrdata[ hpos + 7u + 2u * ns ] >> 4 ) & 0x0Fu );
 				if ( ( ss == 0u ) && ( ah == 0u ) ) {
 					for ( unsigned int k = 0; k < ns; ++k ) {
 						if ( sos_dc_cnt < sizeof( sos_dc_list ) ) {
 							sos_dc_list[ sos_dc_cnt++ ] = ctx.hdrdata[ hpos + 5u + 2u * k ];
+						}
+					}
+				}
+				if ( ( ctx.cmpc > 0 ) && ( ss <= se ) && ( se < 64u ) ) {
+					for ( unsigned int k = 0; k < ns; ++k ) {
+						const unsigned char jid = ctx.hdrdata[ hpos + 5u + 2u * k ];
+						for ( int cmp = 0; cmp < ctx.cmpc; ++cmp ) {
+							if ( ctx.cmpnfo[ cmp ].jid == jid ) {
+								if ( ( ctx.cmpnfo[ cmp ].qtable == nullptr ) ||
+									 ( ctx.cmpnfo[ cmp ].qtable[ 0 ] == 0 ) ) {
+									ctx.errormessage = "header information is incomplete";
+									ctx.errorlevel = 2;
+									return false;
+								}
+								if ( ah == 0u ) {
+									for ( unsigned int bp = ss; bp <= se; ++bp ) {
+										cmp_qtables[ cmp ][ bp ] = ctx.cmpnfo[ cmp ].qtable[ bp ];
+									}
+								}
+								break;
+							}
 						}
 					}
 				}
@@ -1620,6 +1675,20 @@ bool jpg_setup_imginfo( CodecContext& ctx, bool from_pjg, bool alloc_buffers )
 			ctx.errorlevel = 2;
 			return false;
 		}
+	}
+	if ( dqt_after_sos ) {
+		for ( int cmp = 0; cmp < ctx.cmpc; ++cmp ) {
+			for ( int bp = 0; bp < 64; ++bp ) {
+				if ( cmp_qtables[ cmp ][ bp ] == 0 ) {
+					cmp_qtables[ cmp ][ bp ] = ctx.cmpnfo[ cmp ].qtable[ bp ];
+				}
+			}
+		}
+		ctx.cmp_qtables = cmp_qtables;
+		ctx.has_cmp_qtables = true;
+	}
+	else {
+		ctx.has_cmp_qtables = false;
 	}
 
 	for ( int cmp = 0; cmp < ctx.cmpc; cmp++ ) {
@@ -1893,6 +1962,11 @@ bool jpg_parse_jfif( CodecContext& ctx, unsigned char type, unsigned int len, co
 						return false;
 					}
 				}
+				if ( ( i > 0 ) && ( cmp < ctx.cs_cmp[ i - 1 ] ) ) {
+					ctx.errormessage = "component order mismatch in start-of-scan";
+					ctx.errorlevel = 2;
+					return false;
+				}
 				ctx.cs_cmp[ i ] = cmp;
 				ctx.cmpnfo[ cmp ].huffdc = static_cast<int>( lbits_u8( segment[ hpos + 1 ], 4 ) );
 				ctx.cmpnfo[ cmp ].huffac = static_cast<int>( rbits_u8( segment[ hpos + 1 ], 4 ) );
@@ -1904,6 +1978,18 @@ bool jpg_parse_jfif( CodecContext& ctx, unsigned char type, unsigned int len, co
 				}
 				hpos += 2;
 			}
+			if ( ctx.cs_cmpc > 1 ) {
+				int mcu_blocks = 0;
+				for ( int i = 0; i < ctx.cs_cmpc; i++ ) {
+					const int c = ctx.cs_cmp[ i ];
+					mcu_blocks += ctx.cmpnfo[ c ].sfv * ctx.cmpnfo[ c ].sfh;
+				}
+				if ( mcu_blocks > 10 ) {
+					ctx.errormessage = "sampling factors too large for interleaved scan";
+					ctx.errorlevel = 2;
+					return false;
+				}
+			}
 			ctx.cs_from = segment[ hpos + 0 ];
 			ctx.cs_to   = segment[ hpos + 1 ];
 			ctx.cs_sah  = static_cast<int>( lbits_u8( segment[ hpos + 2 ], 4 ) );
@@ -1913,7 +1999,7 @@ bool jpg_parse_jfif( CodecContext& ctx, unsigned char type, unsigned int len, co
 				ctx.errorlevel = 2;
 				return false;
 			}
-			if ( ( ctx.cs_sah >= 12 ) || ( ctx.cs_sal >= 12 ) ) {
+			if ( ( ctx.cs_sah >= 14 ) || ( ctx.cs_sal >= 14 ) ) {
 				ctx.errormessage = "successive approximation parameter out of range";
 				ctx.errorlevel = 2;
 				return false;
@@ -2026,12 +2112,25 @@ bool jpg_parse_jfif( CodecContext& ctx, unsigned char type, unsigned int len, co
 			ctx.errorlevel = 2;
 			return false;
 
+		case 0xCC:
+			if ( ( len - 4u ) % 2u != 0u ) {
+				ctx.errormessage = "size mismatch in dac marker";
+				ctx.errorlevel = 2;
+				return false;
+			}
+			return true;
+
 		case 0xE0: case 0xE1: case 0xE2: case 0xE3:
 		case 0xE4: case 0xE5: case 0xE6: case 0xE7:
 		case 0xE8: case 0xE9: case 0xEA: case 0xEB:
 		case 0xEC: case 0xED: case 0xEE: case 0xEF:
 		case 0xFE:
 			return true;
+
+		case 0x00: case 0x01: case 0xFF:
+			ctx.errormessage = "unsupported fill byte or standalone marker in header";
+			ctx.errorlevel = 2;
+			return false;
 
 		case 0xD0: case 0xD1: case 0xD2: case 0xD3:
 		case 0xD4: case 0xD5: case 0xD6: case 0xD7:
@@ -2178,10 +2277,11 @@ void jpg_build_huffcodes( const unsigned char* clen, const unsigned char* cval, 
 	}
 
 	hc->max_eobrun = 0;
-	for ( int i = 14; i >= 0; i-- ) {
+	hc->eob_mask   = 0;
+	for ( int i = 0; i <= 14; i++ ) {
 		if ( hc->clen[ i << 4 ] > 0 ) {
+			hc->eob_mask   = static_cast<unsigned short>( hc->eob_mask | ( 1u << i ) );
 			hc->max_eobrun = static_cast<unsigned short>( ( 2 << i ) - 1 );
-			break;
 		}
 	}
 }
