@@ -736,6 +736,7 @@ bool read_jpeg( CodecContext& ctx )
 	----------------------------------------------- */
 bool merge_jpeg( CodecContext& ctx )
 {
+	constexpr std::size_t kMaxMergedJpegBytes = ( 512u << 20 ) + ( 128u << 20 ); // 640 MiB
 	constexpr std::array<std::uint8_t, 2> SOI{ 0xFF, 0xD8 };
 	constexpr std::array<std::uint8_t, 2> EOI{ 0xFF, 0xD9 };
 	constexpr unsigned char mrk = 0xFF;
@@ -747,6 +748,20 @@ bool merge_jpeg( CodecContext& ctx )
 	unsigned int  rpos = 0;
 	unsigned int  cpos = 0;
 	unsigned int  scan = 1;
+	std::size_t   emitted = 0;
+
+	auto fail_oversized = [&]() -> bool {
+		ctx.errormessage = "merged jpeg exceeds maximum supported size";
+		ctx.errorlevel = 2;
+		return false;
+	};
+	auto reserve_emitted = [&]( std::size_t n ) -> bool {
+		if ( n > kMaxMergedJpegBytes - emitted ) {
+			return fail_oversized();
+		}
+		emitted += n;
+		return true;
+	};
 
 	std::array<std::uint8_t, 65536> out_buf{};
 	std::size_t out_pos = 0;
@@ -756,13 +771,18 @@ bool merge_jpeg( CodecContext& ctx )
 			out_pos = 0;
 		}
 	};
-	auto emit_byte = [&]( std::uint8_t b ) {
+	auto emit_byte = [&]( std::uint8_t b ) -> bool {
+		if ( !reserve_emitted( 1u ) ) {
+			return false;
+		}
 		if ( out_pos >= out_buf.size() ) {
 			flush_out();
 		}
 		out_buf[ out_pos++ ] = b;
+		return true;
 	};
 
+	if ( !reserve_emitted( SOI.size() ) ) return false;
 	ctx.str_out->write( SOI );
 
 	while ( true ) {
@@ -774,6 +794,7 @@ bool merge_jpeg( CodecContext& ctx )
 			hpos += len;
 		}
 
+		if ( !reserve_emitted( hpos - tmp ) ) return false;
 		ctx.str_out->write( ctx.hdrdata.data() + tmp, hpos - tmp );
 
 		if ( type != 0xDA ) break;
@@ -792,21 +813,18 @@ bool merge_jpeg( CodecContext& ctx )
 
 		while ( ( rpos < ctx.rstp.size() ) && ( static_cast<int>( rpos ) < ctx.rstc ) && ( ctx.rstp[ rpos ] == 0xFFFFFFFFu ) ) {
 			const auto rst = static_cast<unsigned char>( 0xD0 + ( cpos & 7u ) );
-			emit_byte( mrk );
-			emit_byte( rst );
+			if ( !emit_byte( mrk ) || !emit_byte( rst ) ) return false;
 			rpos++;
 			cpos++;
 		}
 
 		for ( unsigned int ipos = ctx.scnp[ scan - 1 ]; ipos < ctx.scnp[ scan ]; ipos++ ) {
 			const unsigned char b = ctx.huffdata[ ipos ];
-			emit_byte( b );
-			if ( b == 0xFF )
-				emit_byte( stv );
+			if ( !emit_byte( b ) ) return false;
+			if ( ( b == 0xFF ) && !emit_byte( stv ) ) return false;
 			while ( ( rpos < ctx.rstp.size() ) && ( static_cast<int>( rpos ) < ctx.rstc ) && ( ipos == ctx.rstp[ rpos ] ) ) {
 				const auto rst = static_cast<unsigned char>( 0xD0 + ( cpos & 7u ) );
-				emit_byte( mrk );
-				emit_byte( rst );
+				if ( !emit_byte( mrk ) || !emit_byte( rst ) ) return false;
 				rpos++;
 				cpos++;
 			}
@@ -816,8 +834,7 @@ bool merge_jpeg( CodecContext& ctx )
 			unsigned int rem_rst = ctx.rst_err[ scan - 1 ];
 			while ( rem_rst > 0 ) {
 				const auto rst = static_cast<unsigned char>( 0xD0 + ( cpos & 7u ) );
-				emit_byte( mrk );
-				emit_byte( rst );
+				if ( !emit_byte( mrk ) || !emit_byte( rst ) ) return false;
 				cpos++;
 				rem_rst--;
 			}
@@ -827,10 +844,13 @@ bool merge_jpeg( CodecContext& ctx )
 		scan++;
 	}
 
+	if ( !reserve_emitted( EOI.size() ) ) return false;
 	ctx.str_out->write( EOI );
 
-	if ( !ctx.grbgdata.empty() )
+	if ( !ctx.grbgdata.empty() ) {
+		if ( !reserve_emitted( ctx.grbgdata.size() ) ) return false;
 		ctx.str_out->write( ctx.grbgdata );
+	}
 
 	if ( ctx.str_out->error() ) {
 		ctx.errormessage = "write error, possibly drive is full";
@@ -1549,6 +1569,11 @@ bool recode_jpeg( CodecContext& ctx )
 	----------------------------------------------- */
 bool jpg_setup_imginfo( CodecContext& ctx, bool from_pjg )
 {
+	return jpg_setup_imginfo( ctx, from_pjg, true );
+}
+
+bool jpg_setup_imginfo( CodecContext& ctx, bool from_pjg, bool alloc_buffers )
+{
 	unsigned char type        = 0x00;
 	unsigned int  len         = 0;
 	std::size_t   hpos        = 0;
@@ -1612,14 +1637,17 @@ bool jpg_setup_imginfo( CodecContext& ctx, bool from_pjg )
 	}
 	ctx.mcuc = ctx.mcuv * ctx.mcuh;
 
+	// Exact c_lim=255 upper bound across zdst_high + zdst_low(x,y) + dc is 254.56 blocks/byte;
+	// +4096 covers tiny streams and implicit EOF zero padding.
+	constexpr std::uint64_t kMaxBlocksPerBytePjg = 256ULL;
+	constexpr std::uint64_t kBlockSlackPjg       = 4096ULL;
 	const std::uint64_t stream_bytes = ( ctx.str_in != nullptr ) ? ctx.str_in->get_size() : 0;
+	const std::uint64_t scaled = ( stream_bytes <= ( ( 16777216ULL - kBlockSlackPjg ) / kMaxBlocksPerBytePjg ) )
+		? ( stream_bytes * kMaxBlocksPerBytePjg + kBlockSlackPjg )
+		: 16777216ULL;
 	std::uint64_t max_blocks = ( ctx.str_in == nullptr )
 		? 16777216ULL
-		: std::min<std::uint64_t>(
-			16777216ULL,
-			std::max<std::uint64_t>(
-				4096ULL,
-				( stream_bytes <= ( 16777216ULL / 1536ULL ) ) ? ( stream_bytes * 1536ULL ) : 16777216ULL ) );
+		: std::min<std::uint64_t>( 16777216ULL, std::max<std::uint64_t>( 4096ULL, scaled ) );
 	if ( !from_pjg ) {
 		const auto huff_bytes = static_cast<std::uint64_t>( ctx.huffdata.size() );
 		const std::uint64_t huff_scaled = ( huff_bytes <= ( 16777216ULL / 64ULL ) )
@@ -1684,16 +1712,30 @@ bool jpg_setup_imginfo( CodecContext& ctx, bool from_pjg )
 		for ( int cmp = 0; cmp < ctx.cmpc; cmp++ ) ctx.cmpnfo[ cmp ].sid = 0;
 	}
 
-	for ( int cmp = 0; cmp < ctx.cmpc; cmp++ ) {
-		const auto bc = static_cast<std::size_t>( ctx.cmpnfo[ cmp ].bc );
-		for ( int bpos = 0; bpos < 64; bpos++ ) {
-			ctx.colldata[ cmp ][ bpos ].assign( bc, 0 );
+	if ( alloc_buffers ) {
+		for ( int cmp = 0; cmp < ctx.cmpc; cmp++ ) {
+			const auto bc = static_cast<std::size_t>( ctx.cmpnfo[ cmp ].bc );
+			for ( int bpos = 0; bpos < 64; bpos++ ) {
+				ctx.colldata[ cmp ][ bpos ].assign( bc, 0 );
+			}
+			ctx.zdstdata[ cmp ].assign( bc, 0 );
+			ctx.eobxhigh[ cmp ].assign( bc, 0 );
+			ctx.eobyhigh[ cmp ].assign( bc, 0 );
+			ctx.zdstxlow[ cmp ].assign( bc, 0 );
+			ctx.zdstylow[ cmp ].assign( bc, 0 );
 		}
-		ctx.zdstdata[ cmp ].assign( bc, 0 );
-		ctx.eobxhigh[ cmp ].assign( bc, 0 );
-		ctx.eobyhigh[ cmp ].assign( bc, 0 );
-		ctx.zdstxlow[ cmp ].assign( bc, 0 );
-		ctx.zdstylow[ cmp ].assign( bc, 0 );
+	}
+	else {
+		for ( int cmp = 0; cmp < ctx.cmpc; cmp++ ) {
+			for ( int bpos = 0; bpos < 64; bpos++ ) {
+				ctx.colldata[ cmp ][ bpos ].clear();
+			}
+			ctx.zdstdata[ cmp ].clear();
+			ctx.eobxhigh[ cmp ].clear();
+			ctx.eobyhigh[ cmp ].clear();
+			ctx.zdstxlow[ cmp ].clear();
+			ctx.zdstylow[ cmp ].clear();
+		}
 	}
 
 	if ( ctx.auto_set ) {

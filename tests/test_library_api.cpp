@@ -762,3 +762,54 @@ TEST_CASE("library: read_jpeg preserves severe RST warning when rst_order_err is
 	REQUIRE(!ctx.rst_err.empty() && ctx.rst_err[0] == 255);
 }
 
+TEST_CASE("library: S1 tighter PJG block bound and S5 duplicate custom-settings rejection") {
+	// S5: duplicate 0x00 custom-settings prefix blocks are rejected
+	const std::uint8_t dup_custom[] = {
+		'J', 'S',
+		0x00, 6, 6, 6, 6, 10, 10, 10, 10,
+		0x00, 6, 6, 6, 6, 10, 10, 10, 10,
+		kAppVersion, 0x00, 0x00, 0x00,
+	};
+	std::vector<std::uint8_t> out;
+	std::string err;
+	REQUIRE(!packjpg::convert_memory(dup_custom, sizeof(dup_custom), out, &err, false, 1));
+	REQUIRE_EQ(err, std::string("duplicate custom settings in header"));
+
+	// S1: crafted 700-byte PJG claiming 8192x8192 (1,048,576 blocks > 700*256+4096) is rejected before alloc
+	std::vector<std::uint8_t> hdr = {0xFF, 0xDB, 0x00, 0x43, 0x00, 16};
+	hdr.insert(hdr.end(), 63, 0);
+	const std::uint8_t tail[] = {
+		0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x20, 0x00, 0x20, 0x00, 0x01, 0x01, 0x11, 0x00,
+		0xFF, 0xC4, 0x00, 0x14, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00,
+		0xFF, 0xC4, 0x00, 0x14, 0x10, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00,
+		0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00,
+	};
+	hdr.insert(hdr.end(), std::begin(tail), std::end(tail));
+	MemoryWriter ari_out;
+	ari_out.write_byte('J');
+	ari_out.write_byte('S');
+	ari_out.write_byte(kAppVersion);
+	{
+		ArithmeticEncoder enc(ari_out);
+		model_s model(257, 256, 1, 255);
+		for (unsigned char b : hdr) {
+			encode_ari(&enc, &model, b);
+			model.shift_context(b);
+		}
+		encode_ari(&enc, &model, 256);
+		enc.finalize();
+	}
+	auto small_pjg = ari_out.take_data();
+	small_pjg.resize(700, 0x00);
+
+	CodecContext s1_ctx;
+	s1_ctx.str_in = std::make_unique<MemoryReader>(small_pjg.data(), small_pjg.size());
+	unsigned char magic[2] = {0, 0};
+	s1_ctx.str_in->read(magic, 2);
+	s1_ctx.filetype = F_PJG;
+	s1_ctx.reset_buffers();
+	REQUIRE(!unpack_pjg(s1_ctx));
+	REQUIRE_EQ(s1_ctx.errormessage, std::string("image dimensions exceed maximum supported size"));
+	REQUIRE(s1_ctx.colldata[0][0].empty());
+}
+

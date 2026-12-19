@@ -1379,6 +1379,7 @@ bool unpack_pjg( CodecContext& ctx )
 	unsigned char hcode = 0;
 	unsigned char cb    = 0;
 
+	bool seen_custom = false;
 	ctx.auto_set = true;
 
 	while ( true ) {
@@ -1388,6 +1389,12 @@ bool unpack_pjg( CodecContext& ctx )
 			return false;
 		}
 		if ( hcode == 0x00 ) {
+			if ( seen_custom ) {
+				ctx.errormessage = "duplicate custom settings in header";
+				ctx.errorlevel = 2;
+				return false;
+			}
+			seen_custom = true;
 			if ( ( ctx.str_in->read( ctx.nois_trs.data(), 4 ) != 4 ) ||
 				 ( ctx.str_in->read( ctx.segm_cnt.data(), 4 ) != 4 ) ) {
 				ctx.errormessage = "unexpected end of data encountered";
@@ -1472,12 +1479,21 @@ bool unpack_pjg( CodecContext& ctx )
 		}
 		if ( !jpg_rebuild_header( ctx ) ) return false;
 	}
-	if ( !jpg_setup_imginfo( ctx, true ) ) return false;
+	if ( !jpg_setup_imginfo( ctx, true, false ) ) return false;
 
 	for ( int cmp = 0; cmp < ctx.cmpc; cmp++ ) {
+		const auto bc = static_cast<std::size_t>( ctx.cmpnfo[ cmp ].bc );
 		if ( !pjg_decode_zstscan( ctx, decoder, cmp ) ) return false;
+		ctx.zdstdata[ cmp ].assign( bc, 0 );
 		if ( !pjg_decode_zdst_high( ctx, decoder, cmp ) ) return false;
+		for ( int bpos = 0; bpos < 64; bpos++ ) {
+			ctx.colldata[ cmp ][ bpos ].assign( bc, 0 );
+		}
+		ctx.eobxhigh[ cmp ].assign( bc, 0 );
+		ctx.eobyhigh[ cmp ].assign( bc, 0 );
 		if ( !pjg_decode_ac_high( ctx, decoder, cmp ) ) return false;
+		ctx.zdstxlow[ cmp ].assign( bc, 0 );
+		ctx.zdstylow[ cmp ].assign( bc, 0 );
 		if ( !pjg_decode_zdst_low( ctx, decoder, cmp ) ) return false;
 		if ( !pjg_decode_ac_low( ctx, decoder, cmp ) ) return false;
 		if ( !pjg_decode_dc( ctx, decoder, cmp ) ) return false;
