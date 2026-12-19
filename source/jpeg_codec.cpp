@@ -528,9 +528,12 @@ bool read_jpeg( CodecContext& ctx )
 	ctx.rstp.clear();
 	bool rst_order_err = false;
 
+	constexpr std::size_t kMaxCodedBytes = 512u << 20;
+	constexpr std::size_t kMaxInitHuffReserve = 16u << 20;
+	constexpr std::size_t kMaxRstEntries = kMaxCodedBytes / sizeof( unsigned int );
 	MemoryWriter hdrw;
 	MemoryWriter huffw;
-	huffw.reserve( ctx.str_in->get_size() );
+	huffw.reserve( std::min<std::size_t>( ctx.str_in->get_size(), kMaxInitHuffReserve ) );
 	ctx.hdrdata.clear();
 	ctx.huffdata.clear();
 	ctx.grbgdata.clear();
@@ -554,13 +557,13 @@ bool read_jpeg( CodecContext& ctx )
 						: avail;
 					if ( run > 0 ) {
 						crst = 0;
-						huffw.write( span, run );
-						ctx.str_in->skip( run );
-						if ( huffw.num_bytes_written() > ( 512u << 20 ) ) {
+						if ( run > kMaxCodedBytes - huffw.num_bytes_written() ) {
 							ctx.errormessage = "coded image data exceeds maximum supported size";
 							ctx.errorlevel = 2;
 							return false;
 						}
+						huffw.write( span, run );
+						ctx.str_in->skip( run );
 					}
 					if ( ff_pos == nullptr ) {
 						break;
@@ -573,12 +576,12 @@ bool read_jpeg( CodecContext& ctx )
 				if ( tmp != 0xFF ) {
 					crst = 0;
 					while ( tmp != 0xFF ) {
-						huffw.write_byte( tmp );
-						if ( huffw.num_bytes_written() > ( 512u << 20 ) ) {
+						if ( huffw.num_bytes_written() >= kMaxCodedBytes ) {
 							ctx.errormessage = "coded image data exceeds maximum supported size";
 							ctx.errorlevel = 2;
 							return false;
 						}
+						huffw.write_byte( tmp );
 						if ( !ctx.str_in->read_byte( &tmp ) )
 							break;
 					}
@@ -589,14 +592,19 @@ bool read_jpeg( CodecContext& ctx )
 						break;
 					if ( tmp == 0x00 ) {
 						crst = 0;
-						huffw.write_byte( 0xFF );
-						if ( huffw.num_bytes_written() > ( 512u << 20 ) ) {
+						if ( huffw.num_bytes_written() >= kMaxCodedBytes ) {
 							ctx.errormessage = "coded image data exceeds maximum supported size";
 							ctx.errorlevel = 2;
 							return false;
 						}
+						huffw.write_byte( 0xFF );
 					}
 					else if ( tmp == 0xD0 + ( cpos % 8 ) ) {
+						if ( ctx.rstp.size() >= kMaxRstEntries || scan_rst.size() >= kMaxRstEntries - ctx.rstp.size() ) {
+							ctx.errormessage = "coded image data exceeds maximum supported size";
+							ctx.errorlevel = 2;
+							return false;
+						}
 						const std::size_t cur_written = huffw.num_bytes_written();
 						scan_rst.push_back( ( cur_written > scan_start )
 							? static_cast<unsigned int>( cur_written - 1 )
@@ -619,7 +627,9 @@ bool read_jpeg( CodecContext& ctx )
 							}
 						}
 						ctx.rstp.insert( ctx.rstp.end(), scan_rst.begin(), scan_rst.end() );
-						ctx.rstc = static_cast<int>( ctx.rstp.size() );
+						ctx.rstc = static_cast<int>( std::min<std::size_t>(
+							ctx.rstp.size(),
+							static_cast<std::size_t>( std::numeric_limits<int>::max() ) ) );
 						ctx.scnp.push_back( static_cast<unsigned int>( huffw.num_bytes_written() ) );
 
 						if ( crst > 0 ) {
@@ -631,7 +641,7 @@ bool read_jpeg( CodecContext& ctx )
 								ctx.rst_err.resize( req_rst_err, 0 );
 							}
 							if ( crst > 255 ) {
-								ctx.set_errormessage( "Severe false use of RST markers (%i)", static_cast<int>( crst ) );
+								ctx.set_errormessage( "Severe false use of RST markers (%u)", crst );
 								ctx.errorlevel = 1;
 								crst = 255;
 							}
@@ -695,7 +705,7 @@ bool read_jpeg( CodecContext& ctx )
 		return false;
 	}
 
-	if ( rst_order_err ) {
+	if ( rst_order_err && ctx.errorlevel == 0 ) {
 		ctx.errormessage = "false use of rst markers";
 		ctx.errorlevel = 1;
 	}
@@ -733,7 +743,7 @@ bool merge_jpeg( CodecContext& ctx )
 
 	unsigned char type = 0x00;
 	unsigned int  len  = 0;
-	unsigned int  hpos = 0;
+	std::size_t   hpos = 0;
 	unsigned int  rpos = 0;
 	unsigned int  cpos = 0;
 	unsigned int  scan = 1;
@@ -756,7 +766,7 @@ bool merge_jpeg( CodecContext& ctx )
 	ctx.str_out->write( SOI );
 
 	while ( true ) {
-		const unsigned int tmp = hpos;
+		const std::size_t tmp = hpos;
 
 		for ( type = 0x00; type != 0xDA; ) {
 			if ( hpos >= ctx.hdrdata.size() ) break;
@@ -840,7 +850,7 @@ bool decode_jpeg( CodecContext& ctx )
 {
 	unsigned char type = 0x00;
 	unsigned int  len  = 0;
-	unsigned int  hpos = 0;
+	std::size_t   hpos = 0;
 
 	int   lastdc[ 4 ];
 	short block[ 64 ];
@@ -1255,9 +1265,11 @@ bool decode_jpeg( CodecContext& ctx )
 	----------------------------------------------- */
 bool recode_jpeg( CodecContext& ctx )
 {
+	constexpr std::size_t kMaxCodedBytes = 512u << 20;
+	constexpr std::size_t kMaxInitHuffReserve = 16u << 20;
 	unsigned char type = 0x00;
 	unsigned int  len  = 0;
-	unsigned int  hpos = 0;
+	std::size_t   hpos = 0;
 
 	int   lastdc[ 4 ];
 	short block[ 64 ];
@@ -1269,7 +1281,9 @@ bool recode_jpeg( CodecContext& ctx )
 
 	const std::uint8_t effective_padbit = ( ctx.padbit == 0 ) ? 0u : 1u;
 	BitWriter huffw_obj( effective_padbit );
-	huffw_obj.reserve( static_cast<std::size_t>( std::max( 1, ctx.mcuc ) ) * 32 );
+	huffw_obj.reserve( std::min<std::size_t>(
+		static_cast<std::size_t>( std::max( 1, ctx.mcuc ) ) * 32u,
+		kMaxInitHuffReserve ) );
 	BitWriter* huffw = &huffw_obj;
 	std::vector<std::uint8_t> storw;
 
@@ -1333,7 +1347,12 @@ bool recode_jpeg( CodecContext& ctx )
 						for ( int bpos = 0; bpos < 64; bpos++ )
 							block[ bpos ] = ctx.colldata[ cmp ][ bpos ][ dpos ];
 
-						block[ 0 ] = static_cast<short>( block[ 0 ] - lastdc[ cmp ] );
+						const int dc_diff = static_cast<int>( block[ 0 ] ) - lastdc[ cmp ];
+						if ( dc_diff <= -4096 || dc_diff >= 4096 ) {
+							sta = -1;
+							break;
+						}
+						block[ 0 ] = static_cast<short>( dc_diff );
 						lastdc[ cmp ] = ctx.colldata[ cmp ][ 0 ][ dpos ];
 
 						eob = jpg_encode_block_seq( huffw,
@@ -1341,21 +1360,28 @@ bool recode_jpeg( CodecContext& ctx )
 							&ctx.hcodes[ 1 ][ ctx.cmpnfo[ cmp ].huffac ],
 							block );
 
-						if ( eob < 0 ) sta = -1;
+						if ( huffw->num_bytes_written() > kMaxCodedBytes ) sta = -2;
+						else if ( eob < 0 ) sta = -1;
 						else sta = jpg_next_mcupos( ctx, &mcu, &cmp, &csc, &sub, &dpos, &rstw );
 					}
 				}
 				else if ( ctx.cs_sah == 0 ) {
 					while ( sta == 0 ) {
 						const int tmp = ctx.colldata[ cmp ][ 0 ][ dpos ] >> ctx.cs_sal;
-						block[ 0 ] = static_cast<short>( tmp - lastdc[ cmp ] );
+						const int dc_diff = tmp - lastdc[ cmp ];
+						if ( dc_diff <= -4096 || dc_diff >= 4096 ) {
+							sta = -1;
+							break;
+						}
+						block[ 0 ] = static_cast<short>( dc_diff );
 						lastdc[ cmp ] = tmp;
 
 						sta = jpg_encode_dc_prg_fs( huffw,
 							&ctx.hcodes[ 0 ][ ctx.cmpnfo[ cmp ].huffdc ],
 							block );
 
-						if ( sta != -1 )
+						if ( huffw->num_bytes_written() > kMaxCodedBytes ) sta = -2;
+						else if ( sta != -1 )
 							sta = jpg_next_mcupos( ctx, &mcu, &cmp, &csc, &sub, &dpos, &rstw );
 					}
 				}
@@ -1364,7 +1390,8 @@ bool recode_jpeg( CodecContext& ctx )
 						block[ 0 ] = static_cast<short>( bit_n( ctx.colldata[ cmp ][ 0 ][ dpos ], ctx.cs_sal ) );
 						sta = jpg_encode_dc_prg_sa( huffw, block );
 
-						if ( sta != -1 )
+						if ( huffw->num_bytes_written() > kMaxCodedBytes ) sta = -2;
+						else if ( sta != -1 )
 							sta = jpg_next_mcupos( ctx, &mcu, &cmp, &csc, &sub, &dpos, &rstw );
 					}
 				}
@@ -1375,7 +1402,12 @@ bool recode_jpeg( CodecContext& ctx )
 						for ( int bpos = 0; bpos < 64; bpos++ )
 							block[ bpos ] = ctx.colldata[ cmp ][ bpos ][ dpos ];
 
-						block[ 0 ] = static_cast<short>( block[ 0 ] - lastdc[ cmp ] );
+						const int dc_diff = static_cast<int>( block[ 0 ] ) - lastdc[ cmp ];
+						if ( dc_diff <= -4096 || dc_diff >= 4096 ) {
+							sta = -1;
+							break;
+						}
+						block[ 0 ] = static_cast<short>( dc_diff );
 						lastdc[ cmp ] = ctx.colldata[ cmp ][ 0 ][ dpos ];
 
 						eob = jpg_encode_block_seq( huffw,
@@ -1383,7 +1415,8 @@ bool recode_jpeg( CodecContext& ctx )
 							&ctx.hcodes[ 1 ][ ctx.cmpnfo[ cmp ].huffac ],
 							block );
 
-						if ( eob < 0 ) sta = -1;
+						if ( huffw->num_bytes_written() > kMaxCodedBytes ) sta = -2;
+						else if ( eob < 0 ) sta = -1;
 						else sta = jpg_next_mcuposn( ctx, &cmp, &dpos, &rstw );
 					}
 				}
@@ -1391,14 +1424,20 @@ bool recode_jpeg( CodecContext& ctx )
 					if ( ctx.cs_sah == 0 ) {
 						while ( sta == 0 ) {
 							const int tmp = ctx.colldata[ cmp ][ 0 ][ dpos ] >> ctx.cs_sal;
-							block[ 0 ] = static_cast<short>( tmp - lastdc[ cmp ] );
+							const int dc_diff = tmp - lastdc[ cmp ];
+							if ( dc_diff <= -4096 || dc_diff >= 4096 ) {
+								sta = -1;
+								break;
+							}
+							block[ 0 ] = static_cast<short>( dc_diff );
 							lastdc[ cmp ] = tmp;
 
 							sta = jpg_encode_dc_prg_fs( huffw,
 								&ctx.hcodes[ 0 ][ ctx.cmpnfo[ cmp ].huffdc ],
 								block );
 
-							if ( sta != -1 )
+							if ( huffw->num_bytes_written() > kMaxCodedBytes ) sta = -2;
+							else if ( sta != -1 )
 								sta = jpg_next_mcuposn( ctx, &cmp, &dpos, &rstw );
 						}
 					}
@@ -1407,7 +1446,8 @@ bool recode_jpeg( CodecContext& ctx )
 							block[ 0 ] = static_cast<short>( bit_n( ctx.colldata[ cmp ][ 0 ][ dpos ], ctx.cs_sal ) );
 							sta = jpg_encode_dc_prg_sa( huffw, block );
 
-							if ( sta != -1 )
+							if ( huffw->num_bytes_written() > kMaxCodedBytes ) sta = -2;
+							else if ( sta != -1 )
 								sta = jpg_next_mcuposn( ctx, &cmp, &dpos, &rstw );
 						}
 					}
@@ -1422,11 +1462,12 @@ bool recode_jpeg( CodecContext& ctx )
 								&ctx.hcodes[ 1 ][ ctx.cmpnfo[ cmp ].huffac ],
 								block, &eobrun, ctx.cs_from, ctx.cs_to );
 
-							if ( eob < 0 ) sta = -1;
+							if ( huffw->num_bytes_written() > kMaxCodedBytes ) sta = -2;
+							else if ( eob < 0 ) sta = -1;
 							else sta = jpg_next_mcuposn( ctx, &cmp, &dpos, &rstw );
 						}
 
-						if ( ( sta != -1 ) && ( jpg_encode_eobrun( huffw, &ctx.hcodes[ 1 ][ ctx.cmpnfo[ cmp ].huffac ], &eobrun ) < 0 ) )
+						if ( ( sta != -1 ) && ( sta != -2 ) && ( jpg_encode_eobrun( huffw, &ctx.hcodes[ 1 ][ ctx.cmpnfo[ cmp ].huffac ], &eobrun ) < 0 ) )
 							sta = -1;
 					}
 					else {
@@ -1438,11 +1479,12 @@ bool recode_jpeg( CodecContext& ctx )
 								&ctx.hcodes[ 1 ][ ctx.cmpnfo[ cmp ].huffac ],
 								block, &eobrun, ctx.cs_from, ctx.cs_to );
 
-							if ( eob < 0 ) sta = -1;
+							if ( huffw->num_bytes_written() > kMaxCodedBytes ) sta = -2;
+							else if ( eob < 0 ) sta = -1;
 							else sta = jpg_next_mcuposn( ctx, &cmp, &dpos, &rstw );
 						}
 
-						if ( sta != -1 ) {
+						if ( ( sta != -1 ) && ( sta != -2 ) ) {
 							if ( jpg_encode_eobrun( huffw, &ctx.hcodes[ 1 ][ ctx.cmpnfo[ cmp ].huffac ], &eobrun, storw.empty() ) < 0 )
 								sta = -1;
 							else
@@ -1452,8 +1494,13 @@ bool recode_jpeg( CodecContext& ctx )
 				}
 			}
 
+			if ( sta == -2 ) {
+				ctx.errormessage = "coded image data exceeds maximum supported size";
+				ctx.errorlevel   = 2;
+				return false;
+			}
 			huffw->pad();
-			if ( huffw->num_bytes_written() > ( 512u << 20 ) ) {
+			if ( huffw->num_bytes_written() > kMaxCodedBytes ) {
 				ctx.errormessage = "coded image data exceeds maximum supported size";
 				ctx.errorlevel   = 2;
 				return false;
@@ -1504,7 +1551,7 @@ bool jpg_setup_imginfo( CodecContext& ctx, bool from_pjg )
 {
 	unsigned char type        = 0x00;
 	unsigned int  len         = 0;
-	unsigned int  hpos        = 0;
+	std::size_t   hpos        = 0;
 	unsigned int  sos_dc_jids = 0;
 	unsigned char sos_dc_list[ 32 ]{};
 	unsigned int  sos_dc_cnt  = 0;
@@ -1722,9 +1769,9 @@ bool jpg_parse_jfif( CodecContext& ctx, unsigned char type, unsigned int len, co
 				const int rval = static_cast<int>( rbits_u8( segment[ hpos ], 4 ) );
 				if ( ( lval < 0 ) || ( lval >= 2 ) ) break;
 				if ( ( rval < 0 ) || ( rval >= 4 ) ) break;
-				hpos++;
 				if ( lval == 0 ) {
-					if ( hpos + 64 > len ) break;
+					if ( hpos + 65 > len ) break;
+					hpos++;
 					int i = 0;
 					for ( ; i < 64; i++ ) {
 						ctx.qtables[ rval ][ i ] = segment[ hpos + i ];
@@ -1738,7 +1785,8 @@ bool jpg_parse_jfif( CodecContext& ctx, unsigned char type, unsigned int len, co
 					hpos += 64;
 				}
 				else {
-					if ( hpos + 128 > len ) break;
+					if ( hpos + 129 > len ) break;
+					hpos++;
 					int i = 0;
 					for ( ; i < 64; i++ ) {
 						ctx.qtables[ rval ][ i ] = static_cast<unsigned short>(
@@ -1976,7 +2024,7 @@ bool jpg_rebuild_header( CodecContext& ctx )
 {
 	unsigned char type = 0x00;
 	unsigned int  len  = 0;
-	unsigned int  hpos = 0;
+	std::size_t   hpos = 0;
 
 	MemoryWriter hdrw;
 

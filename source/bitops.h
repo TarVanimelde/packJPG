@@ -144,7 +144,10 @@ public:
 		if (num_bits == 0) {
 			return;
 		}
-		const std::uint32_t v = (num_bits >= 16)
+		if (num_bits > 16) {
+			num_bits = 16;
+		}
+		const std::uint32_t v = (num_bits == 16)
 			? static_cast<std::uint32_t>(val)
 			: (static_cast<std::uint32_t>(val) & ((1u << num_bits) - 1u));
 		if (num_bits < curr_bit_) {

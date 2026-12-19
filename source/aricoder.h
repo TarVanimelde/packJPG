@@ -98,11 +98,21 @@ public:
 
 	inline void encode( symbol* s )
 	{
+		if ( s == nullptr || s->scale == 0u || s->low_count >= s->high_count || s->high_count > s->scale ) {
+			throw std::runtime_error( "invalid symbol interval in arithmetic encoder" );
+		}
 		uint32_t clow_local = clow;
 		uint32_t chigh_local = chigh;
-		cstep = (chigh_local - clow_local + 1) / s->scale;
-		chigh_local = clow_local + (cstep * s->high_count) - 1;
-		clow_local = clow_local + (cstep * s->low_count);
+		if ( chigh_local < clow_local ) {
+			throw std::runtime_error( "corrupted arithmetic encoder state" );
+		}
+		const uint32_t range = ( chigh_local - clow_local ) + 1u;
+		cstep = range / s->scale;
+		if ( cstep == 0u ) {
+			throw std::runtime_error( "scale exceeds range in arithmetic encoder" );
+		}
+		chigh_local = clow_local + ( cstep * s->high_count ) - 1u;
+		clow_local  = clow_local + ( cstep * s->low_count );
 
 		while ( clow_local >= CODER_LIMIT050 || chigh_local < CODER_LIMIT050 ) {
 			if ( chigh_local < CODER_LIMIT050 ) {
@@ -158,28 +168,55 @@ public:
 
 	inline unsigned int decode_count( symbol* s )
 	{
-		if ( s->scale == 0 || chigh < clow || ccode < clow || ccode > chigh ) {
+		if ( s == nullptr || s->scale == 0u || chigh < clow || ccode < clow || ccode > chigh ) {
+			cstep = 0;
+			cscale = 0;
 			throw std::runtime_error( "corrupted arithmetic stream" );
 		}
-		cstep = ( ( chigh - clow ) + 1 ) / s->scale;
-		if ( cstep == 0 ) {
+		cstep = ( ( chigh - clow ) + 1u ) / s->scale;
+		if ( cstep == 0u ) {
+			cscale = 0;
 			throw std::runtime_error( "corrupted arithmetic stream" );
 		}
 
 		const unsigned int count = ( ccode - clow ) / cstep;
 		if ( count >= s->scale ) {
+			cstep = 0;
+			cscale = 0;
 			throw std::runtime_error( "corrupted arithmetic stream" );
 		}
+		cscale = s->scale;
 		return count;
 	}
 
 	inline void decode( symbol* s )
 	{
+		if ( s == nullptr || cstep == 0u || s->scale == 0u || s->scale != cscale ||
+		     s->low_count >= s->high_count || s->high_count > s->scale ) {
+			cstep = 0;
+			cscale = 0;
+			throw std::runtime_error( "corrupted arithmetic stream" );
+		}
 		constexpr uint32_t kMask100 = CODER_LIMIT100 - 1u;
 		uint32_t ccode_local = ccode;
 		uint32_t clow_local  = clow;
-		uint32_t chigh_local = clow_local + ( cstep * s->high_count ) - 1u;
-		clow_local           = clow_local + ( cstep * s->low_count );
+		const uint32_t range = ( chigh - clow_local ) + 1u;
+		const uint64_t hi_span = static_cast<uint64_t>( cstep ) * static_cast<uint64_t>( s->high_count );
+		const uint64_t lo_span = static_cast<uint64_t>( cstep ) * static_cast<uint64_t>( s->low_count );
+		if ( hi_span > range || hi_span == 0u ) {
+			cstep = 0;
+			cscale = 0;
+			throw std::runtime_error( "corrupted arithmetic stream" );
+		}
+		uint32_t chigh_local = clow_local + static_cast<uint32_t>( hi_span ) - 1u;
+		clow_local           = clow_local + static_cast<uint32_t>( lo_span );
+		if ( ccode_local < clow_local || ccode_local > chigh_local ) {
+			cstep = 0;
+			cscale = 0;
+			throw std::runtime_error( "corrupted arithmetic stream" );
+		}
+		cstep = 0;
+		cscale = 0;
 
 		if ( ( ( clow_local ^ chigh_local ) & CODER_LIMIT050 ) == 0u ) {
 #if defined(__GNUC__) || defined(__clang__)
@@ -240,6 +277,7 @@ private:
 	unsigned int clow = 0;
 	unsigned int chigh = CODER_LIMIT100 - 1;
 	unsigned int cstep = 0;
+	unsigned int cscale = 0;
 };
 
 
@@ -255,6 +293,9 @@ public:
 	inline void update_model( int symbol )
 	{
 		if ( symbol >= 0 ) {
+			if ( symbol >= max_symbol ) {
+				throw std::runtime_error( "symbol out of range in arithmetic encoder" );
+			}
 			for ( int local_order = ( current_order < 1 ) ? 1 : current_order;
 				  local_order <= max_order; local_order++ ) {
 				const std::int32_t node_idx = contexts_[ static_cast<std::size_t>( local_order ) ];
@@ -304,7 +345,7 @@ public:
 
 	inline void exclude_symbols( int c )
 	{
-		const int start = std::max( 0, c + 1 );
+		const int start = ( c < 0 ) ? 0 : ( ( c >= max_symbol - 1 ) ? max_symbol : ( c + 1 ) );
 		if ( start >= max_symbol ) {
 			return;
 		}
@@ -475,8 +516,8 @@ private:
 				esc_prob = 0;
 			}
 			else {
-				esc_prob  = static_cast<uint32_t>( sb0_count * ( local_symb - sb0_count ) );
-				esc_prob /= static_cast<uint32_t>( local_symb * context.max_count );
+				esc_prob  = static_cast<uint32_t>( sb0_count ) * static_cast<uint32_t>( local_symb - sb0_count );
+				esc_prob /= static_cast<uint32_t>( local_symb ) * static_cast<uint32_t>( context.max_count );
 				esc_prob++;
 			}
 			tot[ 0 ] = tot[ 1 ] + esc_prob;

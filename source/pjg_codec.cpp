@@ -1456,6 +1456,20 @@ bool unpack_pjg( CodecContext& ctx )
 
 	if ( !pjg_unoptimize_header( ctx ) ) return false;
 	if ( ctx.disc_meta ) {
+		std::size_t hpos = 0;
+		unsigned char type = 0x00;
+		unsigned int len = 0;
+		while ( hpos < ctx.hdrdata.size() ) {
+			if ( !ctx.read_header_segment( hpos, type, len ) ) return false;
+			if ( ( type != 0xDA ) && ( type != 0xC4 ) && ( type != 0xDB ) &&
+				 ( type != 0xC0 ) && ( type != 0xC1 ) && ( type != 0xC2 ) &&
+				 ( type != 0xDD ) ) {
+				if ( !jpg_parse_jfif( ctx, type, len, &ctx.hdrdata[ hpos ], true ) ) {
+					return false;
+				}
+			}
+			hpos += len;
+		}
 		if ( !jpg_rebuild_header( ctx ) ) return false;
 	}
 	if ( !jpg_setup_imginfo( ctx, true ) ) return false;

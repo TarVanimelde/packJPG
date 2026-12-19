@@ -5,6 +5,9 @@
 #include "packjpgdll.h"
 #include "dev_tools.h"
 #include "path_utils.h"
+#include "aricoder.h"
+#include "jpeg_codec.h"
+#include "pjg_codec.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -669,3 +672,93 @@ TEST_CASE("library: recode_jpeg restart marker round-trip does not write past rs
 	REQUIRE(packjpg::convert_memory(pjg.data(), pjg.size(), restored, &err));
 	REQUIRE(restored == jpg);
 }
+
+TEST_CASE("library: header marker prefix, discard_meta pre-validation, and DQT trailing-byte checks") {
+	const auto base_jpg = make_minimal_jpeg();
+	const auto build_pjg_with_hdr = [&](const std::vector<std::uint8_t>& raw_hdr) {
+		CodecContext ctx;
+		ctx.str_in = std::make_unique<MemoryReader>(base_jpg.data(), base_jpg.size());
+		unsigned char magic[2] = {0, 0};
+		ctx.str_in->read(magic, 2);
+		ctx.filetype = F_JPG;
+		ctx.reset_buffers();
+		REQUIRE(read_jpeg(ctx));
+		REQUIRE(decode_jpeg(ctx));
+		REQUIRE(check_value_range(ctx));
+		REQUIRE(adapt_icos(ctx));
+		REQUIRE(predict_dc(ctx));
+		REQUIRE(calc_zdst_lists(ctx));
+		ctx.hdrdata = raw_hdr;
+		auto out = std::make_unique<MemoryWriter>();
+		MemoryWriter* out_ptr = out.get();
+		ctx.str_out = std::move(out);
+		REQUIRE(pack_pjg(ctx));
+		return out_ptr->take_data();
+	};
+
+	const std::vector<std::uint8_t> orig_hdr(base_jpg.begin() + 2, base_jpg.end() - 3);
+	std::vector<std::uint8_t> out;
+	std::string err;
+
+	// S2: non-0xFF segment prefix in PJG header is rejected
+	// (encode directly to simulate a crafted stream bypassing pack_pjg)
+	auto bad_prefix_hdr = orig_hdr;
+	bad_prefix_hdr[0] = 0x00;
+	MemoryWriter ari_out;
+	ari_out.write_byte('J');
+	ari_out.write_byte('S');
+	ari_out.write_byte(kAppVersion);
+	{
+		ArithmeticEncoder enc(ari_out);
+		model_s model(257, 256, 1, 255);
+		for (unsigned char b : bad_prefix_hdr) {
+			encode_ari(&enc, &model, b);
+			model.shift_context(b);
+		}
+		encode_ari(&enc, &model, 256);
+		enc.finalize();
+	}
+	const auto bad_prefix_pjg = ari_out.take_data();
+	REQUIRE(!packjpg::convert_memory(bad_prefix_pjg.data(), bad_prefix_pjg.size(), out, &err, false, 1));
+	REQUIRE_EQ(err, std::string("invalid marker prefix in header data"));
+
+	// S4: forbidden SOF3 marker in PJG header is rejected even with discard_meta = true
+	std::vector<std::uint8_t> sof3_hdr = {0xFF, 0xC3, 0x00, 0x02};
+	sof3_hdr.insert(sof3_hdr.end(), orig_hdr.begin(), orig_hdr.end());
+	const auto sof3_pjg = build_pjg_with_hdr(sof3_hdr);
+	REQUIRE(!packjpg::convert_memory(sof3_pjg.data(), sof3_pjg.size(), out, &err, false, 1));
+	REQUIRE(!packjpg::convert_memory(sof3_pjg.data(), sof3_pjg.size(), out, &err, true, 1));
+
+	// C9: jpg_parse_jfif rejects standalone 1-byte Pq/Tq DQT segment directly
+	CodecContext dqt_ctx;
+	const std::uint8_t short_dqt[] = {0xFF, 0xDB, 0x00, 0x03, 0x00};
+	REQUIRE(!jpg_parse_jfif(dqt_ctx, 0xDB, sizeof(short_dqt), short_dqt, false));
+	REQUIRE_EQ(dqt_ctx.errormessage, std::string("size mismatch in dqt marker"));
+}
+
+TEST_CASE("library: read_jpeg preserves severe RST warning when rst_order_err is set") {
+	// Leading RST0 triggers rst_order_err; 256 trailing RST markers trigger the severe warning.
+	auto jpg = make_minimal_jpeg();
+	jpg.resize(jpg.size() - 3);
+	jpg.push_back(0xFF);
+	jpg.push_back(0xD0);
+	jpg.push_back(0x1F);
+	for (std::size_t i = 0; i < 256; ++i) {
+		jpg.push_back(0xFF);
+		jpg.push_back(static_cast<unsigned char>(0xD0u + ((1u + i) % 8u)));
+	}
+	jpg.push_back(0xFF);
+	jpg.push_back(0xD9);
+
+	CodecContext ctx;
+	ctx.str_in = std::make_unique<MemoryReader>(jpg.data(), jpg.size());
+	unsigned char magic[2] = {0, 0};
+	ctx.str_in->read(magic, 2);
+	ctx.filetype = F_JPG;
+	ctx.reset_buffers();
+	REQUIRE(read_jpeg(ctx));
+	REQUIRE_EQ(ctx.errorlevel, 1);
+	REQUIRE_EQ(ctx.errormessage, std::string("Severe false use of RST markers (256)"));
+	REQUIRE(!ctx.rst_err.empty() && ctx.rst_err[0] == 255);
+}
+

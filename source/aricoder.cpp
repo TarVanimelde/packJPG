@@ -147,17 +147,18 @@ void ArithmeticEncoder::finalize() {
 model_s::model_s( int max_s, int max_c, int max_o, int c_lim ) :
 	max_symbol(max_s),
 	max_context(max_c),
-	max_order(max_o + 1),
+	max_order((max_o >= -1 && max_o < 16) ? (max_o + 1) : -1),
 	max_count(c_lim),
 	use_bitmask_(max_s <= 64),
-	current_order(max_o + 1),
+	current_order((max_o >= -1 && max_o < 16) ? (max_o + 1) : -1),
 	sb0_count(max_s),
 	totals(static_cast<std::size_t>(std::max(0, max_s) + 2), 0),
 	scoreboard_(use_bitmask_ ? 0 : static_cast<std::size_t>(std::max(0, max_s)), std::uint8_t(0))
 {
 	if ( max_order < 0 || max_order >= static_cast<int>( contexts_.size() ) ||
 	     max_symbol <= 0 || max_symbol > 65535 ||
-	     max_context < 0 || max_count <= 1 || max_count > 65535 ) {
+	     max_context < 0 || ( max_order >= 2 && max_context == 0 ) ||
+	     max_count <= 1 || max_count > 65535 ) {
 		throw std::runtime_error( "invalid model_s configuration" );
 	}
 
@@ -189,9 +190,16 @@ model_s::model_s( int max_s, int max_c, int max_o, int c_lim ) :
 
 std::int32_t model_s::alloc_node( bool with_links )
 {
+	if ( nodes_.size() >= static_cast<std::size_t>( std::numeric_limits<std::int32_t>::max() ) ) {
+		throw std::runtime_error( "out of memory error" );
+	}
 	const auto idx = static_cast<std::int32_t>( nodes_.size() );
 	SNode node{};
 	if ( with_links && ( max_context > 0 ) ) {
+		if ( links_pool_.size() > static_cast<std::size_t>( std::numeric_limits<std::int32_t>::max() ) ||
+		     static_cast<std::size_t>( max_context ) > static_cast<std::size_t>( std::numeric_limits<std::int32_t>::max() ) - links_pool_.size() ) {
+			throw std::runtime_error( "out of memory error" );
+		}
 		node.links_offset = static_cast<std::int32_t>( links_pool_.size() );
 		links_pool_.resize( links_pool_.size() + static_cast<std::size_t>( max_context ), -1 );
 	}
@@ -201,6 +209,10 @@ std::int32_t model_s::alloc_node( bool with_links )
 
 void model_s::alloc_counts( std::int32_t node_idx )
 {
+	if ( counts_pool_.size() > static_cast<std::size_t>( std::numeric_limits<std::int32_t>::max() ) ||
+	     static_cast<std::size_t>( max_symbol ) > static_cast<std::size_t>( std::numeric_limits<std::int32_t>::max() ) - counts_pool_.size() ) {
+		throw std::runtime_error( "out of memory error" );
+	}
 	const auto new_off = static_cast<std::int32_t>( counts_pool_.size() );
 	counts_pool_.resize( counts_pool_.size() + static_cast<std::size_t>( max_symbol ), 0 );
 	nodes_[ static_cast<std::size_t>( node_idx ) ].counts_offset = new_off;
@@ -243,7 +255,7 @@ void model_s::flush_model()
 
 model_b::model_b( int max_c, int max_o, int c_lim, int max_c_leaf ) :
 	max_context( max_c ),
-	max_order( max_o + 1 ),
+	max_order( ( max_o >= -1 && max_o < 16 ) ? ( max_o + 1 ) : -1 ),
 	max_count( c_lim ),
 	leaf_link_width_( ( max_c_leaf > 0 && max_c_leaf < max_c ) ? max_c_leaf : max_c )
 {
@@ -283,9 +295,16 @@ model_b::model_b( int max_c, int max_o, int c_lim, int max_c_leaf ) :
 
 std::int32_t model_b::alloc_node_sized( int link_width )
 {
+	if ( nodes_.size() >= static_cast<std::size_t>( std::numeric_limits<std::int32_t>::max() ) ) {
+		throw std::runtime_error( "out of memory error" );
+	}
 	const auto idx = static_cast<std::int32_t>( nodes_.size() );
 	BNode node{};
 	if ( link_width > 0 ) {
+		if ( links_pool_.size() > static_cast<std::size_t>( std::numeric_limits<std::int32_t>::max() ) ||
+		     static_cast<std::size_t>( link_width ) > static_cast<std::size_t>( std::numeric_limits<std::int32_t>::max() ) - links_pool_.size() ) {
+			throw std::runtime_error( "out of memory error" );
+		}
 		node.links_offset = static_cast<std::int32_t>( links_pool_.size() );
 		links_pool_.resize( links_pool_.size() + static_cast<std::size_t>( link_width ), -1 );
 	}

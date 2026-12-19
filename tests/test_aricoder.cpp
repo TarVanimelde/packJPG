@@ -4,6 +4,7 @@
 #include "bitops.h"
 
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -370,3 +371,62 @@ TEST_CASE("aricoder: model_b select_context_3 leaf radix matches shift_context b
 	REQUIRE_THROWS(model_s(0, 1, 0, 255));
 	REQUIRE_THROWS(model_b(-1, 0, 255));
 }
+
+TEST_CASE("aricoder: audit hardening guards model_s, encoder/decoder intervals, totalize_table, and BitWriter") {
+	// C1: max_o >= 1 with max_c == 0 previously wrote links_pool_[SIZE_MAX]
+	REQUIRE_THROWS(model_s(8, 0, 1, 255));
+	// C10: INT_MAX order must not signed-overflow in member initializer
+	REQUIRE_THROWS(model_s(8, 8, std::numeric_limits<int>::max(), 255));
+	REQUIRE_THROWS(model_b(8, std::numeric_limits<int>::max(), 255));
+
+	// C3: ArithmeticEncoder validates symbol intervals and cstep
+	{
+		MemoryWriter mw;
+		ArithmeticEncoder enc(mw);
+		symbol zero_scale{0, 1, 0};
+		symbol bad_bounds{2, 1, 4};
+		symbol high_gt_scale{0, 5, 4};
+		symbol too_large{0, 1, CODER_LIMIT100 + 1};
+		REQUIRE_THROWS(enc.encode(&zero_scale));
+		REQUIRE_THROWS(enc.encode(&bad_bounds));
+		REQUIRE_THROWS(enc.encode(&high_gt_scale));
+		REQUIRE_THROWS(enc.encode(&too_large));
+		enc.abandon();
+	}
+
+	// C3: ArithmeticDecoder validates scale match and clears cstep on error
+	{
+		const std::vector<std::uint8_t> data(8, 0x00);
+		MemoryReader mr(data);
+		ArithmeticDecoder dec(mr);
+		symbol q{0, 0, 2};
+		(void) dec.decode_count(&q);
+		symbol wrong_scale{0, 1, 999};
+		REQUIRE_THROWS(dec.decode(&wrong_scale));
+		symbol valid{0, 1, 2};
+		REQUIRE_THROWS(dec.decode(&valid));
+	}
+
+	// C4: totalize_table uses uint32_t multiplication (no UBSan signed overflow)
+	{
+		model_s big(65535, 1, 0, 65535);
+		for (int i = 0; i < 32769; ++i) {
+			big.update_model(0);
+		}
+		symbol s{};
+		(void) big.convert_int_to_symbol(0, &s);
+		REQUIRE(s.scale > 0u);
+	}
+
+	// C10: update_model bounds check, exclude_symbols(INT_MAX), and BitWriter::write_u16(>16)
+	{
+		model_s m(8, 8, 1, 255);
+		REQUIRE_THROWS(m.update_model(8));
+		m.exclude_symbols(std::numeric_limits<int>::max());
+		BitWriter bw(0);
+		bw.write_u16(0xFFFFu, 64);
+		bw.pad();
+		REQUIRE_EQ(bw.num_bytes_written(), std::size_t(2));
+	}
+}
+

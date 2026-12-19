@@ -305,10 +305,15 @@ struct CodecContext {
 		va_end( args );
 	}
 
-	bool read_header_segment( unsigned int hpos, unsigned char& type, unsigned int& len ) {
+	bool read_header_segment( std::size_t hpos, unsigned char& type, unsigned int& len ) {
 		const auto hdrs = hdrdata.size();
 		if ( ( hpos > hdrs ) || ( hdrs - hpos < 4 ) ) {
 			errormessage = "unexpected end of header data";
+			errorlevel = 2;
+			return false;
+		}
+		if ( hdrdata[ hpos ] != 0xFFu ) {
+			errormessage = "invalid marker prefix in header data";
 			errorlevel = 2;
 			return false;
 		}
