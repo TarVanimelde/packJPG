@@ -329,7 +329,41 @@ public:
 		if ( c >= max_context ) {
 			throw std::runtime_error( "corrupted arithmetic stream" );
 		}
+		if ( max_order == 2 ) {
+			const std::int32_t parent_links = nodes_[ static_cast<std::size_t>( contexts_[ 1 ] ) ].links_offset;
+			std::int32_t child = links_pool_[ static_cast<std::size_t>( parent_links + c ) ];
+			if ( child < 0 ) {
+				child = alloc_node( false );
+				links_pool_[ static_cast<std::size_t>( parent_links + c ) ] = child;
+			}
+			contexts_[ 2 ] = child;
+			return;
+		}
+		if ( max_order == 3 ) {
+			const std::int32_t p3 = nodes_[ static_cast<std::size_t>( contexts_[ 2 ] ) ].links_offset;
+			std::int32_t c3 = links_pool_[ static_cast<std::size_t>( p3 + c ) ];
+			if ( c3 < 0 ) {
+				c3 = alloc_node( false );
+				links_pool_[ static_cast<std::size_t>( p3 + c ) ] = c3;
+			}
+			const std::int32_t p2 = nodes_[ static_cast<std::size_t>( contexts_[ 1 ] ) ].links_offset;
+			std::int32_t c2 = links_pool_[ static_cast<std::size_t>( p2 + c ) ];
+			if ( c2 < 0 ) {
+				c2 = alloc_node( true );
+				links_pool_[ static_cast<std::size_t>( p2 + c ) ] = c2;
+			}
+			contexts_[ 3 ] = c3;
+			contexts_[ 2 ] = c2;
+			return;
+		}
+		shift_context_multi( c );
+	}
 
+#if defined(__GNUC__) || defined(__clang__)
+	__attribute__((noinline))
+#endif
+	void shift_context_multi( int c )
+	{
 		std::array<std::int32_t, 8> next = contexts_;
 		for ( int i = max_order; i > 1; i-- ) {
 			const std::int32_t parent_links = nodes_[ static_cast<std::size_t>( contexts_[ static_cast<std::size_t>( i - 1 ) ] ) ].links_offset;
@@ -582,7 +616,27 @@ public:
 		if ( c >= max_context ) {
 			throw std::runtime_error( "corrupted arithmetic stream" );
 		}
+		if ( max_order == 2 ) {
+			if ( c >= leaf_link_width_ ) {
+				throw std::runtime_error( "corrupted arithmetic stream" );
+			}
+			const std::int32_t parent_links = nodes_[ static_cast<std::size_t>( contexts_[ 1 ] ) ].links_offset;
+			std::int32_t child = links_pool_[ static_cast<std::size_t>( parent_links + c ) ];
+			if ( child < 0 ) {
+				child = alloc_node_sized( 0 );
+				links_pool_[ static_cast<std::size_t>( parent_links + c ) ] = child;
+			}
+			contexts_[ 2 ] = child;
+			return;
+		}
+		shift_context_multi( c );
+	}
 
+#if defined(__GNUC__) || defined(__clang__)
+	__attribute__((noinline))
+#endif
+	void shift_context_multi( int c )
+	{
 		std::array<std::int32_t, 8> next = contexts_;
 		for ( int i = max_order; i > 1; i-- ) {
 			const int req_width = ( i == max_order ) ? leaf_link_width_ : max_context;
