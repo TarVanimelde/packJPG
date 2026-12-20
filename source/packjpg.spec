@@ -1,5 +1,5 @@
 Name:		packjpg
-Version:	2.5n
+Version:	2.5o
 Release:	1%{?dist}
 Summary:	Lossless JPEG re-compression
 URL:		https://github.com/packjpg/packJPG

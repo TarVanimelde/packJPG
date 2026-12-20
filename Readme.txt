@@ -1,4 +1,4 @@
-packJPG v2.5n (11/22/2026)
+packJPG v2.5o (12/19/2026)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 packJPG is a compression program specially designed for further
@@ -256,6 +256,11 @@ v2.5m (11/21/26) (public)
 v2.5n (11/22/26) (public)
  - hardened atomic staging, symlink target preservation, and -ver isolation
  - fixed progressive sparse-EOBRUN, Huffman/RST, and IrfanView/Susie plug-in bugs
+
+v2.5o (12/19/26) (public)
+ - tightened arithmetic/header/RST/PJG bounds and lazy buffer allocation
+ - fixed ITU-T T.81 progressive Ah/Al, sparse EOBk, per-scan DQT, DAC, and DHT checks
+ - scoped leading RST markers per scan and fast-pathed order-2/3 context shifts
 
 
 Acknowledgements
